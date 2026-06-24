@@ -1,0 +1,250 @@
+# ESP32 Telink SWire Programmer
+
+ESP-IDF firmware for using an ESP32 as a serial-controlled Telink SWire
+programmer for TLSR826x and TLSR825x targets.
+
+Originally used ESP32 C3 for testing.
+
+The firmware exposes a small ASCII command shell over the ESP32 UART. It drives a
+single open-drain GPIO as SWire using the ESP32 RMT peripheral and can reset the
+target with an optional second open-drain GPIO. A Python host helper is included
+for scripting raw transfers.
+
+## Status
+
+This repository currently implements:
+
+- GPIO-driven open-drain SWire TX with internal pull-up enabled.
+- 10 MHz RMT capture on the separate SWS sense pin for SWire reads.
+- TLSR826x 2-byte and TLSR825x 3-byte SWire addressing.
+- Configurable Telink SWire pulse timings for 0/1 bit encoding.
+- Target reset helper.
+- Raw byte write/read/transfer commands over serial.
+- SPI flash JEDEC ID, status, read, page write, sector erase, and chip erase
+  through the target's MSPI registers.
+- Python helper for serial automation.
+
+The default chip family is `tlsr825x`. Select `tlsr826x` before flash operations
+when programming older TLSR826x targets.
+
+## Hardware
+
+Recommended wiring:
+
+- ESP32 `GND` to target `GND`; a common ground is required.
+- ESP32 `GPIO4` to target `SWire` through a series resistor around `750 Ohm`;
+  this is the default SWire output pin.
+- ESP32 `GPIO21` to target `SWire` on the target side of that resistor; this is
+  the default SWS sense/input pin. Use `pin sws 4` to return to single-pin mode.
+- ESP32 `GPIO5` to target `RESET`; this is the default reset pin and can be
+  changed with `pin reset <gpio>`.
+- ESP32 `3V3` as an IO reference only when appropriate for the target board. Do
+  not power or connect a target beyond ESP32 IO limits.
+
+Use a pull-up on SWire if the target board does not already have one. Start with
+4.7 kOhm to 10 kOhm to the target IO voltage. The ESP32 and target must use
+compatible IO voltage levels.
+
+## Build And Flash
+
+Install ESP-IDF, then from this project directory:
+
+```powershell
+idf.py set-target esp32
+idf.py build
+idf.py -p COMx flash monitor
+```
+
+Replace `COMx` with the ESP32 serial port.
+
+## Firmware Commands
+
+The monitor baud rate is `115200`. Commands are newline terminated.
+
+```text
+help
+status
+chip tlsr825x|tlsr826x
+bitorder lsb|msb
+readmode fixed|edge
+preset normal|slow|slower|debug|ultra
+pin swire <gpio>
+pin sws <gpio>
+pin reset <gpio|none>
+timing <0_low_us> <0_high_us> <1_low_us> <1_high_us> <sample_us>
+break [low_us]
+reset [low_ms]
+activate [reset_ms] [window_ms]
+cpu stop|run
+level
+sws-test [pulses] [low_ms] [high_ms]
+sws-rx-test
+sws-rx-scan
+write <hex-byte> [hex-byte...]
+read <count>
+xfer <read-count> <hex-byte> [hex-byte...]
+flash id
+flash id-slow
+flash id-scan
+flash status
+flash read <addr> <count>
+flash write <addr> <hex-byte> [hex-byte...]
+flash erase-sector <addr>
+flash erase-chip
+```
+
+Examples:
+
+```text
+pin reset 5
+chip tlsr825x
+activate 10 100
+break 200
+flash id
+flash read 0x000000 16
+flash erase-sector 0x000000
+flash write 0x000000 02 00 00 00
+```
+
+If reset works but SWire does not, first verify the ESP32 pin and pull-up:
+
+```text
+level
+sws-test 20 50 50
+```
+
+`level` should report `DATA 1` when SWire is idle with the pull-up connected.
+During `sws-test`, GPIO4 should visibly toggle low/high independent of the
+Telink target.
+
+The RMT transport sends SWire bytes MSB-first by default, matching the STM32
+programmer waveform encoder. If you are debugging a protocol capture, the
+legacy `bitorder` command is still available:
+
+```text
+bitorder msb
+activate 10 500
+sws-read 0x0602 1
+flash id
+```
+
+If readback is not working, first verify that SWire reads can return non-zero
+data and that the target's SWire divider was slowed during activation:
+
+```text
+activate 20 2000
+sws-echo
+sws-probe
+sws-rx-test
+```
+
+The `activate` response should include `swire_clk_div=50`. This slows the
+target's own SWire transmitter; the target does not automatically slow readback
+just because the ESP32 master transmits slowly.
+
+Responses are ASCII:
+
+```text
+OK wrote=3
+DATA 12 34 AB CD
+ERR invalid write byte
+```
+
+## Host Helper
+
+Install `pyserial`:
+
+```powershell
+python -m pip install pyserial
+```
+
+Send raw commands:
+
+```powershell
+python tools\telink_swire.py --port COMx raw "status" "break 200" "write 5A 00 FF"
+```
+
+Read the flash JEDEC ID:
+
+```powershell
+python tools\telink_swire.py --port COMx flash-id --chip tlsr825x
+```
+
+The host helper runs `activate` before flash operations by default. That requires
+the ESP32 reset GPIO to be wired to the target reset pin.
+
+Read the whole flash to a binary file. The helper reads the JEDEC ID first and
+uses the capacity byte to choose the dump size:
+
+```powershell
+python tools\telink_swire.py --port COMx flash-dump --chip tlsr825x firmware.bin
+```
+
+Read a specific flash range:
+
+```powershell
+python tools\telink_swire.py --port COMx flash-read --chip tlsr825x 0x000000 0x80000 dump.bin
+```
+
+Write a binary file to flash, erasing covered 4KB sectors first and verifying
+each chunk by reading it back:
+
+```powershell
+python tools\telink_swire.py --port COMx flash-write --chip tlsr825x 0x000000 firmware.bin
+```
+
+For a full firmware replacement, make a backup first with `flash-dump`, then
+erase the whole flash before writing:
+
+```powershell
+python tools\telink_swire.py --port COMx flash-write --chip tlsr825x --chip-erase 0x000000 firmware.bin
+```
+
+Erase a flash region or the whole flash:
+
+```powershell
+python tools\telink_swire.py --port COMx flash-erase --chip tlsr825x 0x000000 0x10000
+python tools\telink_swire.py --port COMx flash-erase --chip tlsr825x --chip-erase
+```
+
+## Timing Notes
+
+The default bit timing follows the documented Telink SWire encoding. The ESP32
+drives SWM as open-drain GPIO and captures SWS with RMT at 10 MHz. Bytes are sent
+MSB-first by default.
+
+- `0`: low 1 us, high 4 us
+- `1`: low 4 us, high 1 us
+- sample delay: 2 us
+
+Adjust with the `timing` command for the specific Telink family and target board.
+Use a logic analyzer during bring-up; single-wire protocols are sensitive to
+pull-up strength, capacitance, and firmware timing jitter.
+
+Telink targets transmit SWire readback at their own `reg_swire_clk_div`
+(`0x00b2`) speed. `activate` writes divider `50` after CPU stop so read pulses
+are slow enough for ESP32 RMT capture.
+
+Recommended RMT bring-up sequence:
+
+```text
+status
+level
+sws-test 20 50 50
+sws-rx-scan
+chip tlsr825x
+pin swire 4
+pin sws 21
+preset normal
+sws-test 20 50 50
+activate 20 2000
+sws-echo
+sws-probe
+flash id
+flash id
+flash id
+```
+
+If `flash id` is not stable, repeat with `preset slow`. Use `flash id-slow`
+only as a diagnostic; the normal `flash id` path uses the FIFO-assisted flash
+read sequence.
