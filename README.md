@@ -1,6 +1,6 @@
 # ESP32 Telink SWire Programmer
 
-ESP-IDF firmware for using an ESP32 as a serial-controlled Telink SWire
+Vibe coded ESP-IDF firmware for using an ESP32 as a serial-controlled Telink SWire
 programmer for TLSR826x and TLSR825x targets.
 
 Originally used ESP32 C3 for testing.
