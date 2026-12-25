@@ -57,7 +57,7 @@ regression contract before flashing:
 
 ```powershell
 python tools\\test_single_wire_rmt_contract.py
-idf.py set-target esp32
+idf.py set-target esp32c3
 idf.py build
 idf.py -p COMx flash monitor
 ```
