@@ -15,7 +15,9 @@ for scripting raw transfers.
 This repository currently implements:
 
 - GPIO-driven open-drain SWire TX with internal pull-up enabled.
-- 10 MHz RMT capture on the separate SWS sense pin for SWire reads.
+- 10 MHz RMT RX capture for SWS reads. The default ESP32-C3 profile shares
+  GPIO4 for TX and RX and does not allocate an RMT TX channel on that pad.
+- Idempotent GPIO configuration avoids remuxing a pad already used by RMT RX.
 - TLSR826x 2-byte and TLSR825x 3-byte SWire addressing.
 - Configurable Telink SWire pulse timings for 0/1 bit encoding.
 - Target reset helper.
@@ -32,10 +34,13 @@ when programming older TLSR826x targets.
 Recommended wiring:
 
 - ESP32 `GND` to target `GND`; a common ground is required.
-- ESP32 `GPIO4` to target `SWire` through a series resistor around `750 Ohm`;
-  this is the default SWire output pin.
-- ESP32 `GPIO21` to target `SWire` on the target side of that resistor; this is
-  the default SWS sense/input pin. Use `pin sws 4` to return to single-pin mode.
+- ESP32 `GPIO4` to target `SWire/SWS` through a series resistor around
+  `750 Ohm`. The default profile uses GPIO4 as a shared open-drain TX/RX pin.
+- Do not use ESP32-C3 `GPIO21` as the default SWS input when the UART console
+  is routed to GPIO20/21; GPIO21 is the console TX pin in that configuration.
+  A separate SWS input is optional and must use a free, board-safe GPIO.
+- The internal pull-up is weak. Use an external pull-up to the target IO voltage
+  when the target board does not already provide one.
 - ESP32 `GPIO5` to target `RESET`; this is the default reset pin and can be
   changed with `pin reset <gpio>`.
 - ESP32 `3V3` as an IO reference only when appropriate for the target board. Do
@@ -96,8 +101,10 @@ flash erase-chip
 Examples:
 
 ```text
-pin reset 5
-chip tlsr825x
+pin reset none
+pin swire 4
+pin sws 4
+chip tlsr826x
 activate 10 100
 break 200
 flash id
@@ -225,7 +232,7 @@ Telink targets transmit SWire readback at their own `reg_swire_clk_div`
 (`0x00b2`) speed. `activate` writes divider `50` after CPU stop so read pulses
 are slow enough for ESP32 RMT capture.
 
-Recommended RMT bring-up sequence:
+Recommended single-wire RMT bring-up sequence (default GPIO4 TX/RX):
 
 ```text
 status

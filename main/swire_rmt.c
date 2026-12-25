@@ -41,6 +41,8 @@ static bool g_rmt_installed;
 static bool g_rx_available;
 static gpio_num_t g_installed_gpio = GPIO_NUM_NC;
 static gpio_num_t g_installed_input_gpio = GPIO_NUM_NC;
+static gpio_num_t g_configured_gpio = GPIO_NUM_NC;
+static gpio_num_t g_configured_input_gpio = GPIO_NUM_NC;
 static rmt_channel_handle_t g_tx_channel;
 static rmt_channel_handle_t g_rx_channel;
 static rmt_encoder_handle_t g_copy_encoder;
@@ -101,6 +103,15 @@ esp_err_t swire_rmt_configure_gpio(gpio_num_t gpio)
 {
     g_cfg.gpio = gpio;
 
+    // Do not remux a pad already configured by this transport.
+    if (g_configured_gpio == gpio) {
+        return ESP_OK;
+    }
+
+    if (g_rmt_installed) {
+        uninstall_rmt();
+    }
+
     gpio_config_t io = {
         .pin_bit_mask = 1ULL << gpio,
         .mode = GPIO_MODE_INPUT_OUTPUT_OD,
@@ -110,6 +121,7 @@ esp_err_t swire_rmt_configure_gpio(gpio_num_t gpio)
     };
 
     ESP_RETURN_ON_ERROR(gpio_config(&io), SWIRE_RMT_TAG, "configure GPIO failed");
+    g_configured_gpio = gpio;
     swire_rmt_release();
     return ESP_OK;
 }
@@ -118,7 +130,17 @@ esp_err_t swire_rmt_configure_input_gpio(gpio_num_t gpio)
 {
     g_cfg.input_gpio = gpio;
 
+    if (g_configured_input_gpio == gpio) {
+        return ESP_OK;
+    }
+
+    if (g_rmt_installed) {
+        uninstall_rmt();
+    }
+
+    // The open-drain output pad is also the input pad in single-wire mode.
     if (gpio == g_cfg.gpio) {
+        g_configured_input_gpio = gpio;
         return ESP_OK;
     }
 
@@ -130,7 +152,11 @@ esp_err_t swire_rmt_configure_input_gpio(gpio_num_t gpio)
         .intr_type = GPIO_INTR_DISABLE,
     };
 
-    return gpio_config(&io);
+    esp_err_t err = gpio_config(&io);
+    if (err == ESP_OK) {
+        g_configured_input_gpio = gpio;
+    }
+    return err;
 }
 
 void swire_rmt_set_config(const swire_rmt_config_t *config)
@@ -155,22 +181,19 @@ static bool rx_done_callback(rmt_channel_handle_t channel,
 
 static void uninstall_rmt(void)
 {
-    if (!g_rmt_installed) {
-        return;
-    }
-
+    // Clean up each object independently, including partially initialized state.
     if (g_tx_channel != NULL) {
-        rmt_disable(g_tx_channel);
-        rmt_del_channel(g_tx_channel);
+        (void)rmt_disable(g_tx_channel);
+        (void)rmt_del_channel(g_tx_channel);
         g_tx_channel = NULL;
     }
     if (g_rx_channel != NULL) {
-        rmt_disable(g_rx_channel);
-        rmt_del_channel(g_rx_channel);
+        (void)rmt_disable(g_rx_channel);
+        (void)rmt_del_channel(g_rx_channel);
         g_rx_channel = NULL;
     }
     if (g_copy_encoder != NULL) {
-        rmt_del_encoder(g_copy_encoder);
+        (void)rmt_del_encoder(g_copy_encoder);
         g_copy_encoder = NULL;
     }
     if (g_rx_queue != NULL) {
@@ -186,14 +209,68 @@ static void uninstall_rmt(void)
 
 static esp_err_t install_rmt(void)
 {
-    if (g_rmt_installed && g_installed_gpio == g_cfg.gpio && g_installed_input_gpio == g_cfg.input_gpio) {
+    if (g_rmt_installed &&
+        g_installed_gpio == g_cfg.gpio &&
+        g_installed_input_gpio == g_cfg.input_gpio) {
         return ESP_OK;
     }
 
-    if (g_rmt_installed) {
+    if (g_rmt_installed ||
+        g_tx_channel != NULL ||
+        g_rx_channel != NULL ||
+        g_copy_encoder != NULL ||
+        g_rx_queue != NULL) {
         uninstall_rmt();
     }
 
+    esp_err_t err = ESP_OK;
+
+    // Single-wire mode uses open-drain GPIO bit-banging for TX and RMT only
+    // for RX capture. Do not allocate an RMT TX channel on the same pad.
+    // If RMT TX is enabled in another build, RX must be initialized first
+    // because ESP-IDF requires RX-before-TX when both channels share a GPIO.
+    rmt_rx_channel_config_t rx_config = {
+        .gpio_num = g_cfg.input_gpio,
+        .clk_src = RMT_CLK_SRC_DEFAULT,
+        .resolution_hz = SWIRE_RMT_RESOLUTION_HZ,
+        .mem_block_symbols = 48,
+        .flags.invert_in = false,
+        .flags.with_dma = false,
+    };
+
+    g_rx_channel = NULL;
+    esp_err_t rx_err = rmt_new_rx_channel(&rx_config, &g_rx_channel);
+    if (rx_err == ESP_OK) {
+        g_rx_queue = xQueueCreate(1, sizeof(rmt_rx_done_event_data_t));
+        if (g_rx_queue == NULL) {
+            err = ESP_ERR_NO_MEM;
+            goto fail;
+        }
+
+        rmt_rx_event_callbacks_t rx_callbacks = {
+            .on_recv_done = rx_done_callback,
+        };
+        err = rmt_rx_register_event_callbacks(g_rx_channel, &rx_callbacks, g_rx_queue);
+        if (err != ESP_OK) {
+            goto fail;
+        }
+
+        err = rmt_enable(g_rx_channel);
+        if (err != ESP_OK) {
+            goto fail;
+        }
+        g_rx_available = true;
+    } else {
+        ESP_LOGW(SWIRE_RMT_TAG,
+                 "RMT RX unavailable on GPIO %d (0x%x); using GPIO sampling fallback",
+                 g_cfg.input_gpio,
+                 rx_err);
+        g_rx_channel = NULL;
+        g_rx_available = false;
+    }
+
+#if !SWIRE_FORCE_GPIO_TX
+    // Optional RMT TX backend. RX is already initialized above.
     rmt_tx_channel_config_t tx_config = {
         .gpio_num = g_cfg.gpio,
         .clk_src = RMT_CLK_SRC_DEFAULT,
@@ -204,52 +281,49 @@ static esp_err_t install_rmt(void)
         .flags.with_dma = false,
         .flags.init_level = 1,
     };
-    ESP_RETURN_ON_ERROR(rmt_new_tx_channel(&tx_config, &g_tx_channel), SWIRE_RMT_TAG, "new TX channel failed");
-
-    rmt_rx_channel_config_t rx_config = {
-        .gpio_num = g_cfg.input_gpio,
-        .clk_src = RMT_CLK_SRC_DEFAULT,
-        .resolution_hz = SWIRE_RMT_RESOLUTION_HZ,
-        .mem_block_symbols = 48,
-        .flags.invert_in = false,
-        .flags.with_dma = false,
-    };
-    esp_err_t rx_err = rmt_new_rx_channel(&rx_config, &g_rx_channel);
-    if (rx_err == ESP_OK) {
-        g_rx_queue = xQueueCreate(1, sizeof(rmt_rx_done_event_data_t));
-        if (g_rx_queue == NULL) {
-            uninstall_rmt();
-            return ESP_ERR_NO_MEM;
-        }
-
-        rmt_rx_event_callbacks_t rx_callbacks = {
-            .on_recv_done = rx_done_callback,
-        };
-        ESP_RETURN_ON_ERROR(rmt_rx_register_event_callbacks(g_rx_channel, &rx_callbacks, g_rx_queue),
-                            SWIRE_RMT_TAG,
-                            "RX callback register failed");
-        ESP_RETURN_ON_ERROR(rmt_enable(g_rx_channel), SWIRE_RMT_TAG, "RX enable failed");
-        g_rx_available = true;
-    } else {
-        ESP_LOGW(SWIRE_RMT_TAG, "RMT RX unavailable, using GPIO receive fallback: 0x%x", rx_err);
-        g_rx_channel = NULL;
-        g_rx_available = false;
+    err = rmt_new_tx_channel(&tx_config, &g_tx_channel);
+    if (err != ESP_OK) {
+        goto fail;
     }
 
     rmt_copy_encoder_config_t copy_config = {};
-    ESP_RETURN_ON_ERROR(rmt_new_copy_encoder(&copy_config, &g_copy_encoder), SWIRE_RMT_TAG, "new copy encoder failed");
+    err = rmt_new_copy_encoder(&copy_config, &g_copy_encoder);
+    if (err != ESP_OK) {
+        goto fail;
+    }
 
-    ESP_RETURN_ON_ERROR(rmt_enable(g_tx_channel), SWIRE_RMT_TAG, "TX enable failed");
+    err = rmt_enable(g_tx_channel);
+    if (err != ESP_OK) {
+        goto fail;
+    }
+#endif
 
-    // Keep the pad open-drain after RMT attaches to the GPIO matrix: high means release.
-    ESP_RETURN_ON_ERROR(gpio_set_direction(g_cfg.gpio, GPIO_MODE_INPUT_OUTPUT_OD), SWIRE_RMT_TAG, "GPIO open-drain failed");
-    ESP_RETURN_ON_ERROR(gpio_set_pull_mode(g_cfg.gpio, GPIO_PULLUP_ONLY), SWIRE_RMT_TAG, "GPIO pull-up failed");
+    // Keep GPIO TX open-drain: logical high means release, never drive high.
+    err = gpio_set_direction(g_cfg.gpio, GPIO_MODE_INPUT_OUTPUT_OD);
+    if (err != ESP_OK) {
+        goto fail;
+    }
+    err = gpio_set_pull_mode(g_cfg.gpio, GPIO_PULLUP_ONLY);
+    if (err != ESP_OK) {
+        goto fail;
+    }
     swire_rmt_release();
 
     g_rmt_installed = true;
     g_installed_gpio = g_cfg.gpio;
     g_installed_input_gpio = g_cfg.input_gpio;
+
+    ESP_LOGI(SWIRE_RMT_TAG,
+             "transport ready: %s TX, %s RX (GPIO %d / %d)",
+             SWIRE_FORCE_GPIO_TX ? "open-drain GPIO" : "RMT",
+             g_rx_available ? "RMT capture" : "GPIO sampling fallback",
+             g_cfg.gpio,
+             g_cfg.input_gpio);
     return ESP_OK;
+
+fail:
+    uninstall_rmt();
+    return err;
 }
 
 esp_err_t swire_rmt_init(const swire_rmt_config_t *config)
@@ -575,20 +649,15 @@ static void gpio_read_trigger(void)
 
 static void gpio_manual_begin(void)
 {
-    if (g_tx_channel != NULL) {
-        rmt_disable(g_tx_channel);
-    }
-    gpio_set_direction(g_cfg.gpio, GPIO_MODE_INPUT_OUTPUT_OD);
-    gpio_set_pull_mode(g_cfg.gpio, GPIO_PULLUP_ONLY);
+    // TX is driven by GPIO in this profile; no RMT TX channel owns the pad.
+    (void)gpio_set_direction(g_cfg.gpio, GPIO_MODE_INPUT_OUTPUT_OD);
+    (void)gpio_set_pull_mode(g_cfg.gpio, GPIO_PULLUP_ONLY);
     swire_rmt_release();
 }
 
 static void gpio_manual_end(void)
 {
     swire_rmt_release();
-    if (g_tx_channel != NULL) {
-        rmt_enable(g_tx_channel);
-    }
 }
 
 static esp_err_t wait_for_level(int level, uint32_t timeout_us)

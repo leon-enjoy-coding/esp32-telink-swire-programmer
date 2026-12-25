@@ -59,7 +59,7 @@ typedef struct {
 
 static swire_config_t g_cfg = {
     .swire_gpio = GPIO_NUM_4,
-    .swire_input_gpio = GPIO_NUM_21,
+    .swire_input_gpio = GPIO_NUM_4,
     .reset_gpio = GPIO_NUM_5,
     .address_len = 3,
     .msb_first = true,
@@ -647,6 +647,11 @@ static void handle_pin(char *args)
             return;
         }
 
+        if (g_cfg.swire_gpio == gpio) {
+            printf("OK swire_gpio=%d unchanged\\r\\n", gpio);
+            return;
+        }
+
         g_cfg.swire_gpio = gpio;
         if (configure_swire_gpio() != ESP_OK) {
             printf("ERR failed to configure SWire GPIO\r\n");
@@ -660,6 +665,11 @@ static void handle_pin(char *args)
         gpio_num_t gpio = GPIO_NUM_NC;
         if (!parse_gpio(value, &gpio)) {
             printf("ERR invalid SWS GPIO\r\n");
+            return;
+        }
+
+        if (g_cfg.swire_input_gpio == gpio) {
+            printf("OK sws_gpio=%d unchanged\\r\\n", gpio);
             return;
         }
 
