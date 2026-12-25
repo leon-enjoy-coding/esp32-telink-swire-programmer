@@ -25,6 +25,7 @@
 
 #define REG_MSPI_DATA 0x000c
 #define REG_MSPI_CTRL 0x000d
+#define REG_MCU_RESET 0x006f
 #define REG_SWIRE_CLK_DIV 0x00b2
 #define REG_SWIRE_ID 0x00b3
 #define REG_CPU_CTRL 0x0602
@@ -59,9 +60,9 @@ typedef struct {
 
 static swire_config_t g_cfg = {
     .swire_gpio = GPIO_NUM_4,
-    .swire_input_gpio = GPIO_NUM_21,
+    .swire_input_gpio = GPIO_NUM_4,
     .reset_gpio = GPIO_NUM_5,
-    .address_len = 3,
+    .address_len = 2,
     .msb_first = true,
     .edge_sync_read = false,
     .bit0_low_us = 1,
@@ -545,6 +546,7 @@ static void print_help(void)
     puts("  break [low_us]");
     puts("  reset [low_ms]");
     puts("  activate [reset_ms] [window_ms]");
+    puts("  soft-activate [window_ms] [divider] (TLSR826x reset-less)");
     puts("  cpu stop|run");
     puts("  level");
     puts("  sws-test [pulses] [low_ms] [high_ms]");
@@ -647,6 +649,11 @@ static void handle_pin(char *args)
             return;
         }
 
+        if (g_cfg.swire_gpio == gpio) {
+            printf("OK swire_gpio=%d unchanged\r\n", gpio);
+            return;
+        }
+
         g_cfg.swire_gpio = gpio;
         if (configure_swire_gpio() != ESP_OK) {
             printf("ERR failed to configure SWire GPIO\r\n");
@@ -660,6 +667,11 @@ static void handle_pin(char *args)
         gpio_num_t gpio = GPIO_NUM_NC;
         if (!parse_gpio(value, &gpio)) {
             printf("ERR invalid SWS GPIO\r\n");
+            return;
+        }
+
+        if (g_cfg.swire_input_gpio == gpio) {
+            printf("OK sws_gpio=%d unchanged\r\n", gpio);
             return;
         }
 
@@ -944,6 +956,89 @@ static void handle_activate(char *args)
            window_ms,
            attempts,
            clk_err == ESP_OK ? "50" : "ERR");
+}
+
+static void handle_soft_activate(char *args)
+{
+    uint32_t window_ms = 600;
+    uint32_t divider = 50;
+    char *token = next_token(&args);
+
+    if (token != NULL && !parse_u32(token, &window_ms)) {
+        printf("ERR usage: soft-activate [window_ms] [divider]\r\n");
+        return;
+    }
+
+    token = next_token(&args);
+    if (token != NULL && !parse_u32(token, &divider)) {
+        printf("ERR usage: soft-activate [window_ms] [divider]\r\n");
+        return;
+    }
+
+    if (g_cfg.address_len != 2) {
+        printf("ERR soft-activate is intended for TLSR826x (2-byte address)\r\n");
+        return;
+    }
+
+    if (window_ms < 1 || window_ms > 5000 || divider < 1 || divider > 0x7f) {
+        printf("ERR soft-activate range: window_ms=1..5000 divider=1..127\r\n");
+        return;
+    }
+
+    // Match the TLSR826x reference activation order: MCU software reset,
+    // repeated CPU STOP frames during the boot window, then slow SWS down.
+    esp_err_t reset_err = telink_write_u8(REG_MCU_RESET, 0x20);
+    if (reset_err != ESP_OK) {
+        printf("ERR soft-activate software reset frame failed 0x%x\r\n", reset_err);
+        return;
+    }
+
+    uint32_t stop_frames = 0;
+    uint32_t tx_errors = 0;
+    int64_t deadline = esp_timer_get_time() + ((int64_t)window_ms * 1000);
+    while (esp_timer_get_time() < deadline) {
+        esp_err_t err = telink_cpu_stop();
+        stop_frames++;
+        if (err != ESP_OK) {
+            tx_errors++;
+        }
+    }
+
+    // Emit a synchronization/end frame and one final STOP, as used by the
+    // reference activation sequence, before changing the target SWS divider.
+    vTaskDelay(pdMS_TO_TICKS(10));
+    esp_err_t end_err = swire_rmt_write_master_byte(0xff, true);
+    esp_err_t final_stop_err = telink_cpu_stop();
+    vTaskDelay(pdMS_TO_TICKS(10));
+
+    esp_err_t divider_write_err = telink_write_u8(REG_SWIRE_CLK_DIV, (uint8_t)divider);
+    uint8_t divider_read = 0xff;
+    esp_err_t divider_read_err = telink_read_u8(REG_SWIRE_CLK_DIV, &divider_read);
+
+    bool passed = tx_errors == 0 &&
+                  end_err == ESP_OK &&
+                  final_stop_err == ESP_OK &&
+                  divider_write_err == ESP_OK &&
+                  divider_read_err == ESP_OK &&
+                  divider_read == (uint8_t)divider;
+
+    printf("%s soft-activate reset_tx=OK window_ms=%" PRIu32
+           " stop_frames=%" PRIu32 " tx_errors=%" PRIu32
+           " end_tx=%s final_stop_tx=%s divider_tx=%s divider_read=",
+           passed ? "OK" : "ERR",
+           window_ms,
+           stop_frames,
+           tx_errors,
+           end_err == ESP_OK ? "OK" : "ERR",
+           final_stop_err == ESP_OK ? "OK" : "ERR",
+           divider_write_err == ESP_OK ? "OK" : "ERR");
+
+    if (divider_read_err == ESP_OK) {
+        printf("%02X", divider_read);
+    } else {
+        printf("ERR(0x%x)", divider_read_err);
+    }
+    printf(" expected=%02X\r\n", (uint8_t)divider);
 }
 
 static void handle_sws_test(char *args)
@@ -1369,6 +1464,8 @@ static void handle_command(char *line)
         target_reset(low_ms);
     } else if (strcmp(cmd, "activate") == 0) {
         handle_activate(cursor);
+    } else if (strcmp(cmd, "soft-activate") == 0) {
+        handle_soft_activate(cursor);
     } else if (strcmp(cmd, "cpu") == 0) {
         handle_cpu(cursor);
     } else if (strcmp(cmd, "level") == 0) {
