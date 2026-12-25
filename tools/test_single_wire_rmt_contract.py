@@ -9,6 +9,17 @@ RMT = (ROOT / "main" / "swire_rmt.c").read_text(encoding="utf-8")
 HOST = (ROOT / "tools" / "telink_swire.py").read_text(encoding="utf-8")
 
 assert ".swire_gpio = GPIO_NUM_4," in MAIN
+assert "#define REG_MCU_RESET 0x006f" in MAIN
+assert 'puts("  soft-activate [window_ms] [divider] (TLSR826x reset-less)")' in MAIN
+soft_activate_start = MAIN.index("static void handle_soft_activate(char *args)")
+soft_activate_end = MAIN.index("static void handle_sws_test(char *args)", soft_activate_start)
+soft_activate = MAIN[soft_activate_start:soft_activate_end]
+assert "telink_write_u8(REG_MCU_RESET, 0x20)" in soft_activate
+assert "while (esp_timer_get_time() < deadline)" in soft_activate
+assert "telink_cpu_stop()" in soft_activate
+assert "telink_write_u8(REG_SWIRE_CLK_DIV, (uint8_t)divider)" in soft_activate
+assert "telink_read_u8(REG_SWIRE_CLK_DIV, &divider_read)" in soft_activate
+assert 'strcmp(cmd, "soft-activate")' in MAIN
 assert ".address_len = 2," in MAIN, "TLSR826x must be the firmware default (2-byte address)."
 assert 'default="tlsr826x"' in HOST, "The host helper must default to TLSR826x too."
 assert ".swire_input_gpio = GPIO_NUM_4," in MAIN, (
@@ -46,6 +57,7 @@ sws_pin_block = MAIN[MAIN.index('if (strcmp(target, "sws") == 0)'):]
 assert "if (g_cfg.swire_input_gpio == gpio)" in sws_pin_block
 
 print("PASS: TLSR826x 2-byte address default in firmware and host helper")
+print("PASS: reset-less soft activation performs SW reset, STOP window, divider write/readback")
 print("PASS: GPIO4 shared TX/RX default")
 print("PASS: no RMT TX channel in GPIO-TX single-wire profile")
 print("PASS: RMT RX is initialized before optional RMT TX")
