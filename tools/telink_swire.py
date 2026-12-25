@@ -263,7 +263,7 @@ def build_parser() -> argparse.ArgumentParser:
     read.set_defaults(func=run_read)
 
     flash_parent = argparse.ArgumentParser(add_help=False)
-    flash_parent.add_argument("--chip", choices=("tlsr825x", "tlsr826x", "825x", "826x"), default="tlsr825x")
+    flash_parent.add_argument("--chip", choices=("tlsr825x", "tlsr826x", "825x", "826x"), default="tlsr826x")
     flash_parent.add_argument("--reset", type=int, default=20, help="Reset low time in ms, 0 disables")
     flash_parent.add_argument("--activate-ms", type=int, default=2000, help="CPU stop activation window after reset")
     flash_parent.add_argument("--cpu-stop", action=argparse.BooleanOptionalAction, default=True)
