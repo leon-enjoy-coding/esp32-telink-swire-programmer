@@ -84,6 +84,7 @@ timing <0_low_us> <0_high_us> <1_low_us> <1_high_us> <sample_us>
 break [low_us]
 reset [low_ms]
 activate [reset_ms] [window_ms]
+soft-activate [window_ms] [divider]
 cpu stop|run
 level
 sws-test [pulses] [low_ms] [high_ms]
@@ -118,8 +119,14 @@ flash write 0x000000 02 00 00 00
 ```
 
 For reset-less wiring, use `pin reset none`, manually power-cycle the target,
-then issue `break 200` and `cpu stop`. The `activate` command requires a
-connected RESET pin and must not be used when RESET is disconnected.
+then run `soft-activate 600 50`. This TLSR826x-specific command writes the
+MCU software-reset register (`0x006F=0x20`), repeatedly sends CPU STOP
+(`0x0602=0x05`) during the activation window, writes the SWS divider
+(`0x00B2=50`), and immediately reads the divider back. A successful local TX
+only means the ESP32 generated the SWire frame; the command reports PASS only
+when the readback matches. The `activate` command uses the external RESET pin
+and requires it to be connected. The reset-less sequence is based on the
+TLSR826x activation flow in [pvvx/TlsrComSwireWriter](https://github.com/pvvx/TlsrComSwireWriter/blob/master/TLSR826xComFlasher.py).
 
 If reset works but SWire does not, first verify the ESP32 pin and pull-up:
 
@@ -153,9 +160,10 @@ sws-probe
 sws-rx-test
 ```
 
-The `activate` response should include `swire_clk_div=50`. This slows the
-target's own SWire transmitter; the target does not automatically slow readback
-just because the ESP32 master transmits slowly.
+The `soft-activate 600 50` response includes the number of STOP frames sent
+and the divider readback. This slows the target's own SWire transmitter; the
+target does not automatically slow readback just because the ESP32 master
+transmits slowly.
 
 Responses are ASCII:
 
