@@ -103,7 +103,7 @@ flash erase-chip
 Examples:
 
 ```text
-pin reset none
+pin reset 5
 pin swire 4
 pin sws 4
 chip tlsr826x
@@ -114,6 +114,10 @@ flash read 0x000000 16
 flash erase-sector 0x000000
 flash write 0x000000 02 00 00 00
 ```
+
+For reset-less wiring, use `pin reset none`, manually power-cycle the target,
+then issue `break 200` and `cpu stop`. The `activate` command requires a
+connected RESET pin and must not be used when RESET is disconnected.
 
 If reset works but SWire does not, first verify the ESP32 pin and pull-up:
 
