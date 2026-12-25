@@ -26,8 +26,10 @@ This repository currently implements:
   through the target's MSPI registers.
 - Python helper for serial automation.
 
-The default chip family is `tlsr825x`. Select `tlsr826x` before flash operations
-when programming older TLSR826x targets.
+The default chip family is `tlsr826x`, with a 2-byte SWire address. The firmware
+startup status and the Python host helper use this default. Select `tlsr825x`
+only when programming TLSR825x targets; the interactive `chip` command remains
+available to switch families at runtime.
 
 ## Hardware
 
@@ -180,7 +182,7 @@ python tools\telink_swire.py --port COMx raw "status" "break 200" "write 5A 00 F
 Read the flash JEDEC ID:
 
 ```powershell
-python tools\telink_swire.py --port COMx flash-id --chip tlsr825x
+python tools\telink_swire.py --port COMx flash-id --chip tlsr826x
 ```
 
 The host helper runs `activate` before flash operations by default. That requires
@@ -190,34 +192,34 @@ Read the whole flash to a binary file. The helper reads the JEDEC ID first and
 uses the capacity byte to choose the dump size:
 
 ```powershell
-python tools\telink_swire.py --port COMx flash-dump --chip tlsr825x firmware.bin
+python tools\telink_swire.py --port COMx flash-dump --chip tlsr826x firmware.bin
 ```
 
 Read a specific flash range:
 
 ```powershell
-python tools\telink_swire.py --port COMx flash-read --chip tlsr825x 0x000000 0x80000 dump.bin
+python tools\telink_swire.py --port COMx flash-read --chip tlsr826x 0x000000 0x80000 dump.bin
 ```
 
 Write a binary file to flash, erasing covered 4KB sectors first and verifying
 each chunk by reading it back:
 
 ```powershell
-python tools\telink_swire.py --port COMx flash-write --chip tlsr825x 0x000000 firmware.bin
+python tools\telink_swire.py --port COMx flash-write --chip tlsr826x 0x000000 firmware.bin
 ```
 
 For a full firmware replacement, make a backup first with `flash-dump`, then
 erase the whole flash before writing:
 
 ```powershell
-python tools\telink_swire.py --port COMx flash-write --chip tlsr825x --chip-erase 0x000000 firmware.bin
+python tools\telink_swire.py --port COMx flash-write --chip tlsr826x --chip-erase 0x000000 firmware.bin
 ```
 
 Erase a flash region or the whole flash:
 
 ```powershell
-python tools\telink_swire.py --port COMx flash-erase --chip tlsr825x 0x000000 0x10000
-python tools\telink_swire.py --port COMx flash-erase --chip tlsr825x --chip-erase
+python tools\telink_swire.py --port COMx flash-erase --chip tlsr826x 0x000000 0x10000
+python tools\telink_swire.py --port COMx flash-erase --chip tlsr826x --chip-erase
 ```
 
 ## Timing Notes
@@ -245,7 +247,7 @@ status
 level
 sws-test 20 50 50
 sws-rx-scan
-chip tlsr825x
+chip tlsr826x
 pin swire 4
 pin sws 21
 preset normal
