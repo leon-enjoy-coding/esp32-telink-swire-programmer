@@ -29,6 +29,13 @@ assert "static gpio_num_t g_configured_gpio" in RMT
 assert "static gpio_num_t g_configured_input_gpio" in RMT
 assert "g_configured_gpio == gpio" in RMT
 assert "g_configured_input_gpio == gpio" in RMT
+assert "gpio_set_direction(g_cfg.gpio" not in install
+assert "gpio_set_pull_mode(g_cfg.gpio" not in install
+
+manual_begin = RMT[RMT.index("static void gpio_manual_begin(void)"):]
+manual_begin = manual_begin[:manual_begin.index("static esp_err_t wait_for_level")]
+assert "gpio_set_direction" not in manual_begin
+assert "gpio_set_pull_mode" not in manual_begin
 
 swire_pin_block = MAIN[MAIN.index('if (strcmp(target, "swire") == 0)'):]
 assert "if (g_cfg.swire_gpio == gpio)" in swire_pin_block

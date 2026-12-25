@@ -648,7 +648,7 @@ static void handle_pin(char *args)
         }
 
         if (g_cfg.swire_gpio == gpio) {
-            printf("OK swire_gpio=%d unchanged\\r\\n", gpio);
+            printf("OK swire_gpio=%d unchanged\r\n", gpio);
             return;
         }
 
@@ -669,7 +669,7 @@ static void handle_pin(char *args)
         }
 
         if (g_cfg.swire_input_gpio == gpio) {
-            printf("OK sws_gpio=%d unchanged\\r\\n", gpio);
+            printf("OK sws_gpio=%d unchanged\r\n", gpio);
             return;
         }
 

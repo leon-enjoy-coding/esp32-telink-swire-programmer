@@ -20,8 +20,8 @@
 #define SWIRE_READ_SLOT_BITS 10
 #define SWIRE_RX_TIMEOUT_MS 20
 #define SWIRE_RX_SYMBOLS 64
-// GPIO TX is kept because it reliably seizes/stops the target. RMT RX runs at
-// 10 MHz so it can distinguish the target's sub-microsecond read pulses.
+// Open-drain GPIO TX seizes/stops the target. RMT RX captures short target
+// read pulses at 10 MHz while GPIO4 remains input/output open-drain.
 #define SWIRE_FORCE_GPIO_TX 1
 #define SWIRE_FORCE_GPIO_RX 0
 
@@ -50,6 +50,7 @@ static QueueHandle_t g_rx_queue;
 static rmt_symbol_word_t g_rx_symbols[SWIRE_RX_SYMBOLS];
 
 static void delay_us(uint32_t us);
+static void uninstall_rmt(void);
 static void gpio_read_trigger(void);
 static void gpio_manual_begin(void);
 static void gpio_manual_end(void);
@@ -298,15 +299,8 @@ static esp_err_t install_rmt(void)
     }
 #endif
 
-    // Keep GPIO TX open-drain: logical high means release, never drive high.
-    err = gpio_set_direction(g_cfg.gpio, GPIO_MODE_INPUT_OUTPUT_OD);
-    if (err != ESP_OK) {
-        goto fail;
-    }
-    err = gpio_set_pull_mode(g_cfg.gpio, GPIO_PULLUP_ONLY);
-    if (err != ESP_OK) {
-        goto fail;
-    }
+    // GPIO mode and pull-up were configured before attaching RMT RX.
+    // Do not remux the pad after the RMT input matrix has been connected.
     swire_rmt_release();
 
     g_rmt_installed = true;
@@ -649,9 +643,8 @@ static void gpio_read_trigger(void)
 
 static void gpio_manual_begin(void)
 {
-    // TX is driven by GPIO in this profile; no RMT TX channel owns the pad.
-    (void)gpio_set_direction(g_cfg.gpio, GPIO_MODE_INPUT_OUTPUT_OD);
-    (void)gpio_set_pull_mode(g_cfg.gpio, GPIO_PULLUP_ONLY);
+    // The pad was configured open-drain before RMT RX was attached.
+    // Do not change GPIO muxing while an RMT receive transaction is armed.
     swire_rmt_release();
 }
 
