@@ -52,9 +52,11 @@ compatible IO voltage levels.
 
 ## Build And Flash
 
-Install ESP-IDF, then from this project directory:
+Install ESP-IDF, then from this project directory. Run the single-wire
+regression contract before flashing:
 
 ```powershell
+python tools\\test_single_wire_rmt_contract.py
 idf.py set-target esp32
 idf.py build
 idf.py -p COMx flash monitor

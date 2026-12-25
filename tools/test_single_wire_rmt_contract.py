@@ -32,7 +32,7 @@ assert "g_configured_input_gpio == gpio" in RMT
 assert "gpio_set_direction(g_cfg.gpio" not in install
 assert "gpio_set_pull_mode(g_cfg.gpio" not in install
 
-manual_begin = RMT[RMT.index("static void gpio_manual_begin(void)"):]
+manual_begin = RMT[RMT.rindex("static void gpio_manual_begin(void)"):]
 manual_begin = manual_begin[:manual_begin.index("static esp_err_t wait_for_level")]
 assert "gpio_set_direction" not in manual_begin
 assert "gpio_set_pull_mode" not in manual_begin
@@ -46,3 +46,4 @@ print("PASS: GPIO4 shared TX/RX default")
 print("PASS: no RMT TX channel in GPIO-TX single-wire profile")
 print("PASS: RMT RX is initialized before optional RMT TX")
 print("PASS: repeated GPIO configuration is idempotent")
+print("PASS: GPIO mux is unchanged during RMT capture")
